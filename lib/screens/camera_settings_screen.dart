@@ -100,6 +100,24 @@ class _CameraSettingsScreenState extends State<CameraSettingsScreen> {
     }
   }
 
+  /// Lights the torch at the saved brightness for two seconds, so the operator
+  /// can check the light on the guests while framing (FL-5).
+  Future<void> _testFlash() async {
+    final brightness =
+        _services.store.loadCaptureSettings()?.flashBrightness ?? defaultFlashBrightness;
+    var lit = false;
+    try {
+      lit = await _services.native.testFlash(level: brightness, seconds: 2);
+    } on Object {
+      lit = false;
+    }
+    if (!lit && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Flash unavailable – the torch could not be turned on')),
+      );
+    }
+  }
+
   Future<void> _done() async {
     await _services.store.saveCameraSettings(_camera.copyWith(zoom: _zoom));
     await _stopCamera();
@@ -248,6 +266,17 @@ class _CameraSettingsScreenState extends State<CameraSettingsScreen> {
                   Text(
                     'Frame ${formatMultiple(_zoom)}× · ${_camera.lensLabel}',
                     style: const TextStyle(color: dim, fontSize: 12),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    height: 48,
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: BoothNative.supported ? _testFlash : null,
+                      icon: const Icon(Icons.flash_on, color: lime),
+                      label: const Text('Test flash', style: TextStyle(color: Colors.white)),
+                      style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.white24)),
+                    ),
                   ),
                   const SizedBox(height: 10),
                   SizedBox(

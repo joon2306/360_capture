@@ -1,21 +1,25 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
-import '../models/capture_settings.dart';
 import '../models/video_item.dart';
 import '../services/app_services.dart';
 import '../services/launch_controller.dart';
 import '../ui/native_preview.dart';
 import '../ui/style.dart';
-import '../ui/video_thumbnail.dart';
+import 'gallery_screen.dart';
 import 'pairing_screen.dart';
+import 'video_viewer_screen.dart';
 
-/// Launch event (spec section 7): the armed capture screen.
+/// Launch event (spec section 7 and v2 sections 3 to 5): the armed capture
+/// screen. It shows the running event. Back leaves without ending it.
 class LaunchEventScreen extends StatefulWidget {
-  const LaunchEventScreen({super.key, required this.settings, required this.camera});
+  const LaunchEventScreen({super.key, required this.isNew});
 
-  final CaptureSettings settings;
-  final CameraSettings camera;
+  /// True to launch a new event after the pre-flight check (LE-2). False to
+  /// resume the event that is already running (NAV-4).
+  final bool isNew;
 
   @override
   State<LaunchEventScreen> createState() => _LaunchEventScreenState();
@@ -24,8 +28,11 @@ class LaunchEventScreen extends StatefulWidget {
 class _LaunchEventScreenState extends State<LaunchEventScreen>
     with SingleTickerProviderStateMixin {
   final _services = AppServices.instance;
-  LaunchController? _controller;
-  String? _checking = 'Checking Fotoshare…';
+  LaunchController get _session => _services.session;
+  bool _checking = true;
+  bool _showingReview = false;
+  bool _showingGallery = false;
+  bool _closed = false;
   late final AnimationController _hold = AnimationController(
     vsync: this,
     duration: const Duration(seconds: 2),
@@ -35,29 +42,72 @@ class _LaunchEventScreenState extends State<LaunchEventScreen>
   void initState() {
     super.initState();
     WakelockPlus.enable();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _preflight());
+    _session.addListener(_onSession);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _begin());
   }
 
   @override
   void dispose() {
     WakelockPlus.disable();
+    _session.removeListener(_onSession);
     _hold.dispose();
-    // The controller is not disposed here: a recording may still be
-    // rendering after the operator ends the event, and it must finish and
-    // queue its video.
+    // Leaving the screen keeps the event running, paused (NAV-1 and NAV-2).
+    if (!_closed && _session.running) unawaited(_session.pause());
     super.dispose();
   }
 
-  /// LE-2: warn before settling when the server is missing.
-  Future<void> _preflight() async {
+  Future<void> _begin() async {
     if (!mounted) return;
+    if (!widget.isNew) {
+      setState(() => _checking = false);
+      await _session.resume();
+      return;
+    }
+    await _preflight();
+  }
+
+  /// Opens the review after each video (PV-1), and leaves the screen when the
+  /// event has ended.
+  void _onSession() {
+    if (!mounted || _closed) return;
+    final item = _session.reviewItem;
+    if (_session.phase == LaunchPhase.review && item != null && !_showingReview) {
+      unawaited(_review(item));
+    }
+    if (_session.phase == LaunchPhase.ended && !_session.running) {
+      _close();
+    }
+  }
+
+  Future<void> _review(VideoItem item) async {
+    _showingReview = true;
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => VideoViewerScreen(
+        eventId: item.eventId,
+        initialMediaId: item.mediaId,
+        review: true,
+      ),
+    ));
+    _showingReview = false;
+    // Back from review settles the booth again (PV-4).
+    await _session.finishReview();
+  }
+
+  void _close() {
+    if (_closed) return;
+    _closed = true;
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  /// LE-2: warn before settling when the server is missing, then start.
+  Future<void> _preflight() async {
     final state = await checkServer(_services).timeout(
       const Duration(seconds: 18),
       onTimeout: () => ServerState.notFound,
     );
     if (!mounted) return;
     if (state == ServerState.connected) {
-      await _start();
+      await _startEvent();
       return;
     }
     final paired = state != ServerState.notPaired;
@@ -80,35 +130,38 @@ class _LaunchEventScreenState extends State<LaunchEventScreen>
     );
     if (!mounted) return;
     if (choice == 'connect') {
-      // Once paired, the event starts with the new connection. Either way the
-      // operator has already been warned, so the event starts.
+      // The operator has been warned; the event starts with the new pairing.
       await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PairingScreen()));
-      if (mounted) await _start();
+      if (mounted) await _startEvent();
       return;
     }
     if (choice == 'continue') {
-      await _start();
+      await _startEvent();
     } else {
+      _closed = true;
       Navigator.of(context).pop();
     }
   }
 
-  Future<void> _start() async {
-    final controller = LaunchController(
-      settings: widget.settings,
-      camera: widget.camera,
-      store: _services.store,
-      uploads: _services.uploads,
-      native: _services.native,
-    );
-    controller.addListener(() {
-      if (mounted) setState(() {});
-    });
-    setState(() {
-      _controller = controller;
-      _checking = null;
-    });
-    await controller.start();
+  Future<void> _startEvent() async {
+    final name = _services.store.loadCaptureSettings()?.eventName ?? '';
+    setState(() => _checking = false);
+    await _session.start(name);
+  }
+
+  Future<void> _gallery() async {
+    if (_showingGallery) return;
+    _showingGallery = true;
+    try {
+      await _session.pause();
+      if (!mounted || _closed) return;
+      await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => GalleryScreen(eventId: _session.event?.id),
+      ));
+      if (mounted && !_closed) await _session.resume();
+    } finally {
+      _showingGallery = false;
+    }
   }
 
   Future<void> _confirmEnd() async {
@@ -116,7 +169,9 @@ class _LaunchEventScreenState extends State<LaunchEventScreen>
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('End the event?'),
-        content: const Text('The booth stops recording. Videos still uploading keep uploading while the app is open.'),
+        content: const Text(
+          'The booth stops recording for good. Videos still uploading keep uploading while the app is open.',
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Keep going')),
           FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('End event')),
@@ -124,8 +179,8 @@ class _LaunchEventScreenState extends State<LaunchEventScreen>
       ),
     );
     if (ok != true) return;
-    await _controller?.endEvent();
-    if (mounted) Navigator.of(context).pop();
+    await _session.endEvent();
+    if (mounted && !_session.running) _close();
   }
 
   void _holdStart() {
@@ -143,44 +198,42 @@ class _LaunchEventScreenState extends State<LaunchEventScreen>
 
   @override
   Widget build(BuildContext context) {
-    final c = _controller;
-    return PopScope(
-      canPop: _checking != null,
-      child: Scaffold(
-        backgroundColor: ink,
-        body: SafeArea(
-          child: _checking != null
-              ? Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(_checking!, style: const TextStyle(color: Colors.white70)),
-                      TextButton(
-                        onPressed: () => Navigator.of(context).pop(),
-                        child: const Text('Cancel'),
-                      ),
-                    ],
-                  ),
-                )
-              : c == null
-                  ? const SizedBox.shrink()
-                  : _body(c),
+    return ListenableBuilder(
+      listenable: _session,
+      builder: (context, _) => PopScope(
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop || _closed) return;
+          _closed = true;
+          unawaited(_session.pause());
+        },
+        child: Scaffold(
+          backgroundColor: ink,
+          body: SafeArea(
+            child: _checking
+                ? const Center(
+                    child: Text('Checking Fotoshare…', style: TextStyle(color: Colors.white70)),
+                  )
+                : _body(),
+          ),
         ),
       ),
     );
   }
 
-  Widget _body(LaunchController c) {
-    final uploads = _services.uploads;
-    final phase = c.phase;
+  Widget _body() {
+    final session = _session;
+    final phase = session.phase;
+    final name = session.event?.name ?? '';
     final headline = switch (phase) {
-      LaunchPhase.settling => 'Step back – ${c.countdown}',
+      LaunchPhase.settling => 'Step back – ${session.countdown}',
       LaunchPhase.armed => 'Waiting for spin',
       LaunchPhase.recording => 'Recording',
       LaunchPhase.processing => 'Building video…',
-      LaunchPhase.saved => 'Saved #${c.lastSaved ?? ''}',
+      LaunchPhase.review => 'Reviewing video',
+      LaunchPhase.paused => 'Paused',
       LaunchPhase.ended => 'Event ended',
     };
+    final uploads = _services.uploads;
     final pending = uploads.pendingCount;
     final failed = uploads.count(UploadStatus.failed) + uploads.count(UploadStatus.rejected);
     final uploaded = uploads.count(UploadStatus.uploaded);
@@ -189,11 +242,16 @@ class _LaunchEventScreenState extends State<LaunchEventScreen>
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+          padding: const EdgeInsets.fromLTRB(8, 6, 12, 0),
           child: Row(children: [
+            IconButton(
+              tooltip: 'Back (the event keeps running)',
+              onPressed: () => Navigator.of(context).pop(),
+              icon: const Icon(Icons.arrow_back, color: Colors.white),
+            ),
             Expanded(
               child: Text(
-                widget.settings.eventName.trim(),
+                name,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w700),
               ),
@@ -201,11 +259,16 @@ class _LaunchEventScreenState extends State<LaunchEventScreen>
             const Icon(Icons.circle, color: danger, size: 9),
             const SizedBox(width: 6),
             const Text('LIVE', style: TextStyle(color: Colors.white70, fontSize: 11, letterSpacing: 1)),
+            IconButton(
+              tooltip: 'Gallery',
+              onPressed: _gallery,
+              icon: const Icon(Icons.photo_library_outlined, color: Colors.white),
+            ),
           ]),
         ),
         Expanded(
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             child: Center(
               child: Stack(
                 alignment: Alignment.center,
@@ -215,13 +278,13 @@ class _LaunchEventScreenState extends State<LaunchEventScreen>
                     Positioned(
                       top: 16,
                       right: 16,
-                      child: _RecordingRing(seconds: widget.settings.recordingSeconds),
+                      child: _RecordingRing(seconds: _recordingSeconds()),
                     ),
-                  if (phase == LaunchPhase.saved && c.lastItem?.finalPath != null)
-                    Positioned(
-                      bottom: 16,
+                  if (phase == LaunchPhase.recording && session.flashOn)
+                    const Positioned(
+                      top: 16,
                       left: 16,
-                      child: _Thumbnail(path: c.lastItem!.finalPath!),
+                      child: _Pill(icon: Icons.flash_on, text: 'FLASH ON', color: lime),
                     ),
                 ],
               ),
@@ -231,13 +294,21 @@ class _LaunchEventScreenState extends State<LaunchEventScreen>
         Text(headline,
             style: const TextStyle(color: Colors.white, fontSize: 30, fontWeight: FontWeight.w800, letterSpacing: -.5)),
         const SizedBox(height: 4),
-        Text('Captured this session: ${c.recordings}',
-            style: const TextStyle(color: dim, fontSize: 13)),
-        if (c.message != null || c.cameraError != null)
+        Text('Captured this event: ${session.captured}', style: const TextStyle(color: dim, fontSize: 13)),
+        if (session.flashUnavailable)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(20, 8, 20, 0),
+            child: Text('Flash unavailable – recording without light',
+                textAlign: TextAlign.center, style: TextStyle(color: Color(0xFFFFD27A), fontSize: 13)),
+          ),
+        if (session.cameraError != null || session.message != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-            child: Text(c.cameraError ?? c.message!,
-                textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFFFFD27A), fontSize: 13)),
+            child: Text(
+              session.cameraError ?? session.message!,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Color(0xFFFFD27A), fontSize: 13),
+            ),
           ),
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
@@ -255,23 +326,43 @@ class _LaunchEventScreenState extends State<LaunchEventScreen>
               child: SizedBox(
                 height: 56,
                 child: FilledButton(
-                  onPressed: phase == LaunchPhase.armed && !c.ending ? c.recordNow : null,
+                  onPressed: phase == LaunchPhase.armed && !session.ending ? session.recordNow : null,
                   style: limeButton(),
                   child: const Text('Record now', style: TextStyle(fontWeight: FontWeight.w800)),
                 ),
               ),
             ),
             const SizedBox(width: 12),
-            _HoldToEnd(
-              controller: _hold,
-              onDown: _holdStart,
-              onUp: _holdCancel,
-            ),
+            _HoldToEnd(controller: _hold, onDown: _holdStart, onUp: _holdCancel),
           ]),
         ),
       ],
     );
   }
+
+  double _recordingSeconds() {
+    final settings = _services.store.loadCaptureSettings();
+    return settings?.recordingSeconds ?? 8.5;
+  }
+}
+
+class _Pill extends StatelessWidget {
+  const _Pill({required this.icon, required this.text, required this.color});
+
+  final IconData icon;
+  final String text;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(20)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, color: color, size: 14),
+          const SizedBox(width: 6),
+          Text(text, style: TextStyle(color: color, fontSize: 10, letterSpacing: 1.1, fontWeight: FontWeight.w800)),
+        ]),
+      );
 }
 
 /// A red ring that fills while the clip records (LE-6).
@@ -318,26 +409,7 @@ class _RecordingRingState extends State<_RecordingRing> with SingleTickerProvide
       );
 }
 
-class _Thumbnail extends StatelessWidget {
-  const _Thumbnail({required this.path});
-
-  final String path;
-
-  @override
-  Widget build(BuildContext context) => Container(
-        width: 64,
-        height: 114,
-        decoration: BoxDecoration(
-          color: panel,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: Colors.white24),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: VideoThumbnail(path: path),
-      );
-}
-
-/// "Hold 2 s to end": the ring fills while the operator holds it (LE-10).
+/// "Hold: end" fills while the operator holds it, for two seconds (LE-10).
 class _HoldToEnd extends StatelessWidget {
   const _HoldToEnd({required this.controller, required this.onDown, required this.onUp});
 
@@ -377,7 +449,8 @@ class _HoldToEnd extends StatelessWidget {
                     ),
                   ),
                 ),
-                const Text('Hold: end', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
+                const Text('Hold: end',
+                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
               ],
             ),
           ),

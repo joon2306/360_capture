@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'app_store.dart';
 import 'booth_native.dart';
 import 'fotoshare_api.dart';
+import 'launch_controller.dart';
 import 'upload_engine.dart';
 
 /// Everything the screens share. Built once at launch.
@@ -14,12 +15,17 @@ class AppServices {
     required this.native,
     required this.api,
     required this.uploads,
+    required this.session,
   });
 
   final AppStore store;
   final BoothNative native;
   final FotoshareApi api;
   final UploadEngine uploads;
+
+  /// The running event. It lives here, not on a screen, so it survives
+  /// leaving the Launch event screen (v2 section 7).
+  final LaunchController session;
 
   static AppServices? _instance;
 
@@ -34,11 +40,17 @@ class AppServices {
     await store.ensureDirs();
     final api = FotoshareApi(http.Client());
     final uploads = UploadEngine(store: store, api: api);
+    final session = LaunchController(
+      store: store,
+      uploads: uploads,
+      native: BoothNative.instance,
+    );
     final services = AppServices._(
       store: store,
       native: BoothNative.instance,
       api: api,
       uploads: uploads,
+      session: session,
     );
     _instance = services;
     await uploads.load();
@@ -46,6 +58,8 @@ class AppServices {
       await store.loadPairing(),
       requeueUnauthorized: false,
     );
+    // An event that was running when the app closed reopens paused (NAV-7).
+    session.restore();
     return services;
   }
 }

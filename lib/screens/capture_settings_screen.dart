@@ -43,6 +43,12 @@ class _CaptureSettingsScreenState extends State<CaptureSettingsScreen> {
     super.initState();
     _draft = _services.store.loadCaptureSettings() ??
         CaptureSettings.templateDefaults();
+    // While an event runs its name is locked, so its videos stay in one album
+    // and one server folder (NAV-5).
+    final running = _services.session.event;
+    if (running != null) {
+      _draft = _draft.copyWith(eventName: running.name);
+    }
     _name = TextEditingController(text: _draft.eventName);
     _start = TextEditingController(text: formatMinutesSeconds(_draft.musicStartSeconds));
     _camera = _services.store.loadCameraSettings();
@@ -254,13 +260,16 @@ class _CaptureSettingsScreenState extends State<CaptureSettingsScreen> {
             SetupCard(title: 'Event', children: [
               TextField(
                 controller: _name,
+                enabled: _services.session.event == null,
                 maxLength: maxEventNameLength,
                 textCapitalization: TextCapitalization.sentences,
                 onChanged: (_) => setState(() {}),
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: 'Event name',
-                  helperText: 'Used for the Photos album, the file name and the Fotoshare event',
-                  border: OutlineInputBorder(),
+                  helperText: _services.session.event == null
+                      ? 'Used for the Photos album, the file name and the Fotoshare event'
+                      : 'End the event to change its name',
+                  border: const OutlineInputBorder(),
                 ),
               ),
             ]),
@@ -447,6 +456,22 @@ class _CaptureSettingsScreenState extends State<CaptureSettingsScreen> {
               ),
               const Text(
                 'Short knocks are shorter than the confirm time and do not start a recording.',
+                style: TextStyle(color: muted, fontSize: 12),
+              ),
+            ]),
+            SetupCard(title: 'Flash', children: [
+              _SliderRow(
+                label: 'Brightness',
+                valueText: '${(_draft.flashBrightness * 100).round()}%',
+                value: _draft.flashBrightness,
+                min: minFlashBrightness,
+                max: 1,
+                divisions: 9,
+                onChanged: (v) => _update(_draft.copyWith(flashBrightness: v)),
+              ),
+              const Text(
+                'The flash lights every recording and blinks twice when the recording stops. '
+                'The booth iPhone should be on power during long events.',
                 style: TextStyle(color: muted, fontSize: 12),
               ),
             ]),

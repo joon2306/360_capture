@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/active_event.dart';
 import '../models/capture_settings.dart';
 import '../models/video_item.dart';
 import 'fotoshare_api.dart';
@@ -22,6 +23,7 @@ class AppStore {
 
   static const _captureKey = 'capture_settings';
   static const _cameraKey = 'camera_settings';
+  static const _activeEventKey = 'active_event';
   static const _secureServer = 'pairing.address';
   static const _secureServerId = 'pairing.serverId';
   static const _secureToken = 'pairing.deviceToken';
@@ -85,6 +87,24 @@ class AppStore {
 
   Future<void> saveCameraSettings(CameraSettings settings) =>
       _prefs.setString(_cameraKey, jsonEncode(settings.toJson()));
+
+  // -- Running event --------------------------------------------------------
+
+  /// The event that is running, or null. Kept so the event can be resumed
+  /// after the app is closed or killed (NAV-7).
+  ActiveEvent? loadActiveEvent() {
+    final raw = _prefs.getString(_activeEventKey);
+    if (raw == null) return null;
+    try {
+      return ActiveEvent.fromJson((jsonDecode(raw) as Map).cast<String, Object?>());
+    } on Object {
+      return null;
+    }
+  }
+
+  Future<void> saveActiveEvent(ActiveEvent? event) => event == null
+      ? _prefs.remove(_activeEventKey)
+      : _prefs.setString(_activeEventKey, jsonEncode(event.toJson()));
 
   // -- Attachments ----------------------------------------------------------
 
@@ -161,6 +181,7 @@ class AppStore {
     ...json,
     'rawPath': mapPath(json['rawPath'] as String?),
     'finalPath': mapPath(json['finalPath'] as String?),
+    'thumbPath': mapPath(json['thumbPath'] as String?),
     'settings': _mapSettingsPaths(
       (json['settings'] as Map).cast<String, Object?>(),
       mapPath,
@@ -172,8 +193,12 @@ class AppStore {
   Future<List<VideoItem>> loadQueue() async {
     final file = File(p.join(root.path, 'queue.json'));
     if (!await file.exists()) return [];
+    // A read can fail while a save is replacing the file (Windows refuses the
+    // rename while a reader has it open). That is a transient error and must
+    // not be treated as a damaged queue, so retry it first.
+    final text = await _readWithRetry(file);
     try {
-      final list = jsonDecode(await file.readAsString()) as List<Object?>;
+      final list = jsonDecode(text) as List<Object?>;
       return [
         for (final item in list)
           VideoItem.fromJson(
@@ -181,9 +206,21 @@ class AppStore {
           ),
       ];
     } on Object {
-      // A damaged queue file must not stop the booth. Keep it for inspection.
+      // Only a file that cannot be parsed is set aside, so the booth keeps
+      // running and the file stays for inspection.
       await file.rename(p.join(root.path, 'queue.damaged.json'));
       return [];
+    }
+  }
+
+  Future<String> _readWithRetry(File file) async {
+    for (var attempt = 0; ; attempt++) {
+      try {
+        return await file.readAsString();
+      } on FileSystemException {
+        if (attempt >= 4) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 40 * (attempt + 1)));
+      }
     }
   }
 
@@ -203,7 +240,17 @@ class AppStore {
     final file = File(p.join(root.path, 'queue.json'));
     final temp = File('${file.path}.tmp');
     await temp.writeAsString(snapshot, flush: true);
-    await temp.rename(file.path);
+    // Windows refuses to replace a file that a reader still has open, so give
+    // the rename a few short retries before reporting the failure.
+    for (var attempt = 0; ; attempt++) {
+      try {
+        await temp.rename(file.path);
+        return;
+      } on FileSystemException {
+        if (attempt >= 4) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 40 * (attempt + 1)));
+      }
+    }
   }
 
   // -- Pairing --------------------------------------------------------------

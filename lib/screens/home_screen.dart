@@ -3,10 +3,11 @@ import 'package:flutter/material.dart';
 import '../models/capture_settings.dart';
 import '../models/render_plan.dart';
 import '../services/app_services.dart';
+import '../services/launch_controller.dart';
 import '../ui/style.dart';
 import 'capture_settings_screen.dart';
 import 'camera_settings_screen.dart';
-import 'event_videos_screen.dart';
+import 'gallery_screen.dart';
 import 'launch_event_screen.dart';
 
 /// The Home screen: three buttons and a summary of the saved setup (spec 3).
@@ -48,8 +49,24 @@ class _HomeScreenState extends State<HomeScreen> {
     return c != null && c.eventName.trim().isNotEmpty && c.isValid;
   }
 
+  /// Opens the Launch event screen for a new event, or resumes the running one
+  /// (NAV-4). Resuming skips the pre-flight check.
+  Future<void> _launchOrResume(bool running) async {
+    await _open(LaunchEventScreen(isNew: !running));
+  }
+
   @override
   Widget build(BuildContext context) {
+    final session = _services.session;
+    return ListenableBuilder(
+      listenable: session,
+      builder: (context, _) => _scaffold(context, session),
+    );
+  }
+
+  Widget _scaffold(BuildContext context, LaunchController session) {
+    final running = session.running;
+    final runningEvent = session.event;
     return Scaffold(
       body: SafeArea(
         child: Padding(
@@ -73,10 +90,18 @@ class _HomeScreenState extends State<HomeScreen> {
               const Text('Ready for your\nclose-up?',
                   style: TextStyle(fontSize: 34, height: 1.08, fontWeight: FontWeight.w700, letterSpacing: -1.2, color: ink)),
               const SizedBox(height: 18),
+              if (running && runningEvent != null)
+                _RunningBanner(
+                  name: runningEvent.name,
+                  count: session.captured,
+                  onResume: () => _launchOrResume(true),
+                ),
+              const SizedBox(height: 14),
               _SummaryCard(
                 capture: _capture,
                 camera: _camera,
                 server: _server,
+                runningName: runningEvent?.name,
               ),
               const Spacer(),
               _HomeButton(
@@ -94,22 +119,21 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const SizedBox(height: 10),
               _HomeButton(
-                label: 'Launch event',
-                icon: Icons.play_circle_outline,
+                label: running ? 'Resume event' : 'Launch event',
+                icon: running ? Icons.play_arrow_rounded : Icons.play_circle_outline,
                 filled: true,
-                onPressed: _canLaunch
-                    ? () => _open(LaunchEventScreen(
-                          settings: _capture!,
-                          camera: _camera,
-                        ))
-                    : null,
+                onPressed: running
+                    ? () => _launchOrResume(true)
+                    : _canLaunch
+                        ? () => _launchOrResume(false)
+                        : null,
               ),
-              const SizedBox(height: 12),
-              Center(
-                child: TextButton(
-                  onPressed: () => _open(const EventVideosScreen()),
-                  child: const Text('Event videos'),
-                ),
+              const SizedBox(height: 10),
+              _HomeButton(
+                label: 'Gallery',
+                icon: Icons.photo_library_outlined,
+                filled: false,
+                onPressed: () => _open(const GalleryScreen()),
               ),
             ],
           ),
@@ -145,12 +169,57 @@ class _HomeButton extends StatelessWidget {
   }
 }
 
+/// Shown while an event is running, paused or not (NAV-3).
+class _RunningBanner extends StatelessWidget {
+  const _RunningBanner({required this.name, required this.count, required this.onResume});
+
+  final String name;
+  final int count;
+  final VoidCallback onResume;
+
+  @override
+  Widget build(BuildContext context) => Material(
+        color: ink,
+        borderRadius: BorderRadius.circular(18),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: onResume,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+            child: Row(children: [
+              const Icon(Icons.fiber_manual_record, color: danger, size: 12),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Event running: $name · $count video${count == 1 ? '' : 's'}',
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+                ),
+              ),
+              TextButton(
+                onPressed: onResume,
+                child: const Text('Resume', style: TextStyle(color: lime, fontWeight: FontWeight.w800)),
+              ),
+            ]),
+          ),
+        ),
+      );
+}
+
 class _SummaryCard extends StatelessWidget {
-  const _SummaryCard({required this.capture, required this.camera, required this.server});
+  const _SummaryCard({
+    required this.capture,
+    required this.camera,
+    required this.server,
+    this.runningName,
+  });
 
   final CaptureSettings? capture;
   final CameraSettings camera;
   final ServerState? server;
+
+  /// The locked name of the running event, if any (NAV-5).
+  final String? runningName;
 
   String get _serverText => switch (server) {
         ServerState.connected => 'Connected',
@@ -176,7 +245,10 @@ class _SummaryCard extends StatelessWidget {
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(c.eventName.trim().isEmpty ? 'No event name' : c.eventName.trim(),
+                Text(
+                  (runningName ?? c.eventName).trim().isEmpty
+                      ? 'No event name'
+                      : (runningName ?? c.eventName).trim(),
                     style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: ink)),
                 const SizedBox(height: 10),
                 _Line('Final video', '${formatMultiple(double.parse(buildRenderPlan(c).seconds.toStringAsFixed(2)))} s'),

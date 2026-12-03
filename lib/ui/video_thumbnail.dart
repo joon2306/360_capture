@@ -4,25 +4,26 @@ import 'package:flutter/material.dart';
 
 import '../services/booth_native.dart';
 
-final Map<String, Future<String?>> _thumbnails = {};
+final Map<String, Future<String?>> _generated = {};
 
-/// The first frame of a finished video, made natively as a JPEG (LE-8,
-/// UP-8). Falls back to an icon when there is no frame to show, for example
-/// when the video file has been removed or on a platform without the camera.
+/// A first frame for the gallery and the review screen (v2 section 7). A stored
+/// JPEG is shown as it is. A video file without a JPEG gets its first frame
+/// made natively once and cached. Falls back to an icon when nothing can be
+/// shown, for example when the file is gone or on Android.
 class VideoThumbnail extends StatelessWidget {
-  const VideoThumbnail({super.key, required this.path, this.width, this.height});
+  const VideoThumbnail({super.key, required this.path, this.fit = BoxFit.cover});
 
-  final String path;
-  final double? width;
-  final double? height;
+  final String? path;
+  final BoxFit fit;
 
-  Future<String?> _load() {
-    if (!File(path).existsSync() || !BoothNative.supported) {
+  Future<String?> _jpeg(String source) {
+    if (source.toLowerCase().endsWith('.jpg')) return Future.value(source);
+    if (!File(source).existsSync() || !BoothNative.supported) {
       return Future.value(null);
     }
-    return _thumbnails.putIfAbsent(path, () async {
+    return _generated.putIfAbsent(source, () async {
       try {
-        return await BoothNative.instance.thumbnail(path);
+        return await BoothNative.instance.thumbnail(source);
       } on Object {
         return null;
       }
@@ -30,21 +31,19 @@ class VideoThumbnail extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-        width: width,
-        height: height,
-        child: FutureBuilder<String?>(
-          future: _load(),
-          builder: (context, snapshot) {
-            final jpeg = snapshot.data;
-            if (jpeg != null && File(jpeg).existsSync()) {
-              return Image.file(File(jpeg), fit: BoxFit.cover, gaplessPlayback: true);
-            }
-            return const Center(child: Icon(Icons.movie_outlined, color: Colors.white54));
-          },
-        ),
-      );
+  Widget build(BuildContext context) {
+    final source = path;
+    return FutureBuilder<String?>(
+      future: source == null ? Future.value(null) : _jpeg(source),
+      builder: (context, snapshot) {
+        final jpeg = snapshot.data;
+        if (jpeg != null && File(jpeg).existsSync()) {
+          return Image.file(File(jpeg), fit: fit, gaplessPlayback: true);
+        }
+        return const Center(
+          child: Icon(Icons.movie_outlined, color: Colors.white54),
+        );
+      },
+    );
+  }
 }
-
-/// Lets the Event videos list show a fresh frame after a retry.
-void forgetThumbnail(String path) => _thumbnails.remove(path);

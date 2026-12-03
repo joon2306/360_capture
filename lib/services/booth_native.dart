@@ -22,9 +22,17 @@ class CameraInfo {
 
 /// A finished recording, before rendering (spec 7, LE-6).
 class RecordedClip {
-  const RecordedClip({required this.path, required this.recordedAt});
+  const RecordedClip({
+    required this.path,
+    required this.recordedAt,
+    this.flashOn = false,
+  });
 
   final String path;
+
+  /// False when the torch could not be turned on, so the clip has no extra
+  /// light (FL-6).
+  final bool flashOn;
 
   /// When the recording started, UTC.
   final DateTime recordedAt;
@@ -65,6 +73,8 @@ class BoothNative {
 
   static const _channel = MethodChannel('booth/native');
   static const _motion = EventChannel('booth/motion');
+  final _flashCallbacks = <int, void Function(bool?)>{};
+  int _nextRecordingId = 0;
 
   /// The native camera and renderer exist only on iOS (spec section 10).
   static bool get supported => Platform.isIOS;
@@ -99,20 +109,59 @@ class BoothNative {
   Future<void> stopCamera() => _channel.invokeMethod<void>('stopCamera');
 
   /// Records for [seconds] of real time and returns the clip once written.
-  Future<RecordedClip> record({required double seconds}) async {
-    final result = await _channel.invokeMapMethod<String, Object?>(
-      'record',
-      {'seconds': seconds},
-    );
-    final map = result!;
-    return RecordedClip(
-      path: map['path']! as String,
-      recordedAt: DateTime.fromMillisecondsSinceEpoch(
-        (map['recordedAtMillis']! as num).toInt(),
-        isUtc: true,
-      ),
-    );
+  ///
+  /// When [flashLevel] is given the torch lights the whole recording (FL-1). The
+  /// native side turns it on before recording starts and off at the stop, then
+  /// blinks twice after the clip is written (FL-2). Failing to light the torch
+  /// never stops the recording (FL-6).
+  /// [onFlashChanged] receives the confirmed torch state when capture starts,
+  /// then null when capture stops.
+  Future<RecordedClip> record({
+    required double seconds,
+    double? flashLevel,
+    void Function(bool?)? onFlashChanged,
+  }) async {
+    final id = ++_nextRecordingId;
+    if (onFlashChanged != null) {
+      _flashCallbacks[id] = onFlashChanged;
+      _channel.setMethodCallHandler(_handleCameraEvent);
+    }
+    try {
+      final map = (await _channel.invokeMapMethod<String, Object?>('record', {
+        'seconds': seconds,
+        'flashLevel': flashLevel,
+        'recordingId': id,
+      }))!;
+      return RecordedClip(
+        path: map['path']! as String,
+        recordedAt: DateTime.fromMillisecondsSinceEpoch(
+          (map['recordedAtMillis']! as num).toInt(),
+          isUtc: true,
+        ),
+        flashOn: (map['flashOn'] as bool?) ?? false,
+      );
+    } finally {
+      if (onFlashChanged != null) {
+        _flashCallbacks.remove(id);
+        if (_flashCallbacks.isEmpty) _channel.setMethodCallHandler(null);
+      }
+    }
   }
+
+  Future<void> _handleCameraEvent(MethodCall call) async {
+    if (call.method != 'recordingFlash') return;
+    final args = call.arguments as Map;
+    _flashCallbacks[args['recordingId']]?.call(args['lit'] as bool?);
+  }
+
+  /// Lights the torch at [level] for [seconds] (FL-5). Returns false when the
+  /// torch could not be turned on.
+  Future<bool> testFlash({required double level, required double seconds}) async =>
+      await _channel.invokeMethod<bool>('testFlash', {
+        'level': level,
+        'seconds': seconds,
+      }) ??
+      false;
 
   /// Builds the final video from [clip] using [plan] and returns its path.
   Future<String> render({
@@ -136,17 +185,36 @@ class BoothNative {
   }
 
   /// Saves the file to Photos in the album named [album] (OUT-1 to OUT-3).
-  Future<bool> saveToPhotos({
+  /// Returns the Photos local identifier, or null when the save failed.
+  Future<String?> saveToPhotos({
     required String path,
     required String album,
     required DateTime recordedAt,
-  }) async =>
-      await _channel.invokeMethod<bool>('saveToPhotos', {
+  }) =>
+      _channel.invokeMethod<String>('saveToPhotos', {
         'path': path,
         'album': album,
         'recordedAtMillis': recordedAt.toUtc().millisecondsSinceEpoch,
+      });
+
+  /// Removes the Photos asset (PV-6). iOS asks the operator to confirm, and the
+  /// result is false when they decline. An asset that is already gone counts as
+  /// removed.
+  Future<bool> deleteFromPhotos(String localIdentifier) async =>
+      await _channel.invokeMethod<bool>('deleteFromPhotos', {
+        'localIdentifier': localIdentifier,
       }) ??
       false;
+
+  /// A playable file for a Photos video (GAL-11), or null when the asset no
+  /// longer exists.
+  Future<String?> photosPlaybackPath(String localIdentifier) =>
+      _channel.invokeMethod<String>('photosPlaybackPath', {
+        'localIdentifier': localIdentifier,
+      });
+
+  /// Discards Photos playback exports at the end of the event.
+  Future<void> clearPlaybackCache() => _channel.invokeMethod<void>('clearPlaybackCache');
 
   /// A JPEG of the first frame of [videoPath], written next to it. Returns
   /// the JPEG path, or null when there is no frame to show.

@@ -35,18 +35,26 @@ class VideoItem {
     required this.fileName,
     required this.recordedAt,
     required this.settings,
+    String? eventId,
     this.number = 0,
     this.rawPath,
     this.finalPath,
+    this.thumbPath,
+    this.lengthSeconds,
     this.renderFailed = false,
     this.savedToGallery = false,
+    this.photosAssetId,
     this.uploadStatus = UploadStatus.queued,
     this.uploadReason,
     this.attempts = 0,
-  });
+  }) : eventId = eventId ?? eventName;
 
   /// UUID, the idempotency key on the server (UP-1).
   final String mediaId;
+
+  /// The event this video belongs to (the ActiveEvent id). Older records
+  /// without one are grouped by event name.
+  final String eventId;
   final String eventName;
 
   /// `<event-slug>_<yyyyMMdd_HHmmss>.mp4` (OUT-2).
@@ -65,16 +73,33 @@ class VideoItem {
   /// The raw clip, kept until the final video is saved (OUT-4).
   final String? rawPath;
 
-  /// The rendered video in app storage.
+  /// The rendered video in app storage. Removed after both the Photos save
+  /// and the upload have succeeded (OUT-4); the viewer then plays from Photos.
   final String? finalPath;
+
+  /// A JPEG of the first frame. Kept after [finalPath] is removed, so the
+  /// gallery never needs Photos to draw a thumbnail (v2 section 7).
+  final String? thumbPath;
+
+  /// Length of the final video in seconds, for the gallery grid ("0:21").
+  final double? lengthSeconds;
 
   final bool renderFailed;
   final bool savedToGallery;
+
+  /// The Photos local identifier, set when the video is saved to Photos. It is
+  /// how the viewer finds the video after the app's copy is gone (GAL-11).
+  final String? photosAssetId;
   final UploadStatus uploadStatus;
   final String? uploadReason;
   final int attempts;
 
+  /// Whether the queue still has a local render to upload or save.
   bool get rendered => finalPath != null;
+
+  /// Whether the render succeeded, including after local copy cleanup.
+  bool get built =>
+      !renderFailed && (rendered || savedToGallery || photosAssetId != null);
 
   /// The app's own copy can go once both the gallery save and the upload
   /// have succeeded (OUT-4, 9.1).
@@ -86,8 +111,11 @@ class VideoItem {
     bool clearRaw = false,
     String? finalPath,
     bool clearFinal = false,
+    String? thumbPath,
+    double? lengthSeconds,
     bool? renderFailed,
     bool? savedToGallery,
+    String? photosAssetId,
     UploadStatus? uploadStatus,
     String? uploadReason,
     bool clearReason = false,
@@ -95,6 +123,7 @@ class VideoItem {
   }) =>
       VideoItem(
         mediaId: mediaId,
+        eventId: eventId,
         eventName: eventName,
         fileName: fileName,
         recordedAt: recordedAt,
@@ -102,8 +131,11 @@ class VideoItem {
         number: number,
         rawPath: clearRaw ? null : (rawPath ?? this.rawPath),
         finalPath: clearFinal ? null : (finalPath ?? this.finalPath),
+        thumbPath: thumbPath ?? this.thumbPath,
+        lengthSeconds: lengthSeconds ?? this.lengthSeconds,
         renderFailed: renderFailed ?? this.renderFailed,
         savedToGallery: savedToGallery ?? this.savedToGallery,
+        photosAssetId: photosAssetId ?? this.photosAssetId,
         uploadStatus: uploadStatus ?? this.uploadStatus,
         uploadReason: clearReason ? null : (uploadReason ?? this.uploadReason),
         attempts: attempts ?? this.attempts,
@@ -111,6 +143,7 @@ class VideoItem {
 
   Map<String, Object?> toJson() => {
         'mediaId': mediaId,
+        'eventId': eventId,
         'eventName': eventName,
         'fileName': fileName,
         'recordedAt': recordedAt.toUtc().toIso8601String(),
@@ -118,8 +151,11 @@ class VideoItem {
         'number': number,
         'rawPath': rawPath,
         'finalPath': finalPath,
+        'thumbPath': thumbPath,
+        'lengthSeconds': lengthSeconds,
         'renderFailed': renderFailed,
         'savedToGallery': savedToGallery,
+        'photosAssetId': photosAssetId,
         'uploadStatus': uploadStatus.name,
         'uploadReason': uploadReason,
         'attempts': attempts,
@@ -127,6 +163,7 @@ class VideoItem {
 
   factory VideoItem.fromJson(Map<String, Object?> json) => VideoItem(
         mediaId: json['mediaId']! as String,
+        eventId: json['eventId'] as String?,
         eventName: json['eventName']! as String,
         fileName: json['fileName']! as String,
         recordedAt: DateTime.parse(json['recordedAt']! as String).toUtc(),
@@ -136,8 +173,11 @@ class VideoItem {
         number: (json['number'] as num?)?.toInt() ?? 0,
         rawPath: json['rawPath'] as String?,
         finalPath: json['finalPath'] as String?,
+        thumbPath: json['thumbPath'] as String?,
+        lengthSeconds: (json['lengthSeconds'] as num?)?.toDouble(),
         renderFailed: (json['renderFailed'] as bool?) ?? false,
         savedToGallery: (json['savedToGallery'] as bool?) ?? false,
+        photosAssetId: json['photosAssetId'] as String?,
         uploadStatus: UploadStatus.fromName(json['uploadStatus'] as String?),
         uploadReason: json['uploadReason'] as String?,
         attempts: (json['attempts'] as num?)?.toInt() ?? 0,

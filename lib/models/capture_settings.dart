@@ -18,6 +18,11 @@ const double defaultMotionThreshold = 0.6;
 const double minMotionThreshold = 0.2;
 const double maxMotionThreshold = 2.0;
 const double defaultMotionConfirmSeconds = 0.3;
+
+/// Flash brightness, 10–100% (FL-4). The lowest setting still gives the done
+/// blinks.
+const double minFlashBrightness = 0.1;
+const double defaultFlashBrightness = 1.0;
 const double minMotionConfirmSeconds = 0.1;
 const double maxMotionConfirmSeconds = 1.0;
 
@@ -93,6 +98,7 @@ class CaptureSettings {
     this.musicFadeOut = true,
     this.motionThreshold = defaultMotionThreshold,
     this.motionConfirmSeconds = defaultMotionConfirmSeconds,
+    this.flashBrightness = defaultFlashBrightness,
   });
 
   /// The template defaults from spec section 6.
@@ -137,6 +143,9 @@ class CaptureSettings {
 
   /// How long the rotation must stay above the threshold (LE-5).
   final double motionConfirmSeconds;
+
+  /// Torch brightness while recording, 0.1–1.0 (FL-4).
+  final double flashBrightness;
 
   /// Total real-time length of the recording (CAP-4).
   double get recordingSeconds =>
@@ -201,6 +210,7 @@ class CaptureSettings {
     bool? musicFadeOut,
     double? motionThreshold,
     double? motionConfirmSeconds,
+    double? flashBrightness,
   }) =>
       CaptureSettings(
         eventName: eventName ?? this.eventName,
@@ -216,6 +226,9 @@ class CaptureSettings {
         motionThreshold: motionThreshold ?? this.motionThreshold,
         motionConfirmSeconds:
             motionConfirmSeconds ?? this.motionConfirmSeconds,
+        flashBrightness: (flashBrightness ?? this.flashBrightness)
+            .clamp(minFlashBrightness, 1.0)
+            .toDouble(),
       );
 
   /// Keeps the speed settings, the event name and the attachments, and only
@@ -233,6 +246,7 @@ class CaptureSettings {
         musicFadeOut: musicFadeOut,
         motionThreshold: motionThreshold,
         motionConfirmSeconds: motionConfirmSeconds,
+        flashBrightness: flashBrightness,
       );
 
   Map<String, Object?> toJson() => {
@@ -248,6 +262,7 @@ class CaptureSettings {
         'musicFadeOut': musicFadeOut,
         'motionThreshold': motionThreshold,
         'motionConfirmSeconds': motionConfirmSeconds,
+        'flashBrightness': flashBrightness,
       };
 
   factory CaptureSettings.fromJson(Map<String, Object?> json) {
@@ -274,6 +289,10 @@ class CaptureSettings {
       motionConfirmSeconds:
           (json['motionConfirmSeconds'] as num?)?.toDouble() ??
               defaultMotionConfirmSeconds,
+      flashBrightness: ((json['flashBrightness'] as num?)?.toDouble() ??
+              defaultFlashBrightness)
+          .clamp(minFlashBrightness, 1.0)
+          .toDouble(),
     );
   }
 }

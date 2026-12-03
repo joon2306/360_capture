@@ -154,6 +154,9 @@ void main() {
       expect(storedSettings['musicPath'], p.join('assets', 'music.m4a'));
       expect(storedVideo['rawPath'], p.join('raw', 'clip.mov'));
       expect(storedVideo['finalPath'], p.join('videos', 'clip.mp4'));
+      // Thumbnails are kept after the app's video copy is removed, so they must
+      // survive an app update too (v2 section 7).
+      expect(storedVideo['thumbPath'], isNull);
       expect(storedVideo['settings'], storedSettings);
       expect((await store.loadQueue()).single.finalPath, item.finalPath);
     },
@@ -246,8 +249,6 @@ void main() {
       });
 
       final launch = LaunchController(
-        settings: CaptureSettings.templateDefaults(eventName: 'Event'),
-        camera: const CameraSettings(),
         store: store,
         uploads: uploads,
         native: BoothNative.instance,
@@ -268,18 +269,19 @@ void main() {
         );
       }
 
-      await launch.start();
+      await launch.start('Event');
       await spin(0);
       await spin(0.4);
-      expect(launch.recordings, 0);
+      expect(launch.phase, LaunchPhase.settling);
       await _waitUntil(() => launch.phase == LaunchPhase.armed);
 
       await spin(0.5);
       await spin(0.9);
-      await _waitUntil(
-        () => launch.recordings == 1 && launch.phase == LaunchPhase.armed,
-      );
+      // The video is kept and review opens on it; the booth is not armed while
+      // the review is open (v2 PV-3).
+      await _waitUntil(() => launch.phase == LaunchPhase.review);
       expect(launch.message, contains('queue could not be saved'));
+      expect(launch.reviewItem, isNotNull);
       expect(await raw.exists(), isTrue);
     },
   );

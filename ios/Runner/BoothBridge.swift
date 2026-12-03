@@ -8,6 +8,7 @@ final class BoothBridge: NSObject {
 
   private let motion = BoothMotion()
   private let discovery = BoothDiscovery()
+  private var channel: FlutterMethodChannel?
 
   /// Raw clips live in Documents/booth/raw. The Dart side deletes them once
   /// the final video is saved.
@@ -18,6 +19,8 @@ final class BoothBridge: NSObject {
 
   func register(with registrar: FlutterPluginRegistrar) {
     let channel = FlutterMethodChannel(name: "booth/native", binaryMessenger: registrar.messenger())
+    self.channel = channel
+    BoothPhotos.clearPlaybackCache {}
     channel.setMethodCallHandler { [weak self] call, result in
       self?.handle(call, result: result)
     }
@@ -37,7 +40,7 @@ final class BoothBridge: NSObject {
     case "configureCamera":
       guard let lens = args["lens"] as? String,
             let zoom = (args["zoom"] as? NSNumber)?.doubleValue,
-            let fps = (args["fps"] as? NSNumber)?.intValue else {
+            let fps = (args["fps"] as? NSNumber)?.intValue, [30, 60, 120].contains(fps) else {
         reply(badArguments())
         return
       }
@@ -69,7 +72,30 @@ final class BoothBridge: NSObject {
         reply(badArguments())
         return
       }
-      BoothCamera.shared.record(seconds: seconds, directory: rawDirectory, result: reply)
+      let flashLevel = (args["flashLevel"] as? NSNumber)?.floatValue
+      let recordingId = args["recordingId"] as? NSNumber
+      BoothCamera.shared.record(
+        seconds: seconds, directory: rawDirectory, flashLevel: flashLevel,
+        flashChanged: { [weak self] lit in
+          guard let recordingId else { return }
+          var event: [String: Any] = ["recordingId": recordingId]
+          if let lit { event["lit"] = lit }
+          DispatchQueue.main.async { [weak self, event] in
+            self?.channel?.invokeMethod("recordingFlash", arguments: event)
+          }
+        },
+        result: reply
+      )
+
+    case "testFlash":
+      guard let level = (args["level"] as? NSNumber)?.floatValue,
+            let seconds = (args["seconds"] as? NSNumber)?.doubleValue else {
+        reply(badArguments())
+        return
+      }
+      BoothCamera.shared.testFlash(level: level, seconds: seconds) { lit in
+        reply(lit)
+      }
 
     case "render":
       guard let clipPath = args["clipPath"] as? String,
@@ -120,9 +146,37 @@ final class BoothBridge: NSObject {
         return
       }
       let recordedAt = Date(timeIntervalSince1970: millis / 1000)
-      BoothPhotos.save(path: path, album: album, recordedAt: recordedAt) { saved in
-        reply(saved)
+      // Replies with the Photos local identifier, or nil when the save failed.
+      BoothPhotos.save(path: path, album: album, recordedAt: recordedAt) { identifier in
+        reply(identifier)
       }
+
+    case "deleteFromPhotos":
+      guard let identifier = args["localIdentifier"] as? String else {
+        reply(badArguments())
+        return
+      }
+      BoothPhotos.delete(localIdentifier: identifier) { outcome in
+        switch outcome {
+        case .success(let removed): reply(removed)
+        case .failure(let error): reply(self.photosError(error))
+        }
+      }
+
+    case "photosPlaybackPath":
+      guard let identifier = args["localIdentifier"] as? String else {
+        reply(badArguments())
+        return
+      }
+      BoothPhotos.playbackPath(localIdentifier: identifier) { outcome in
+        switch outcome {
+        case .success(let path): reply(path)
+        case .failure(let error): reply(self.photosError(error))
+        }
+      }
+
+    case "clearPlaybackCache":
+      BoothPhotos.clearPlaybackCache { reply(nil) }
 
     case "discoverServer":
       guard let serverId = args["serverId"] as? String, !serverId.isEmpty else {
@@ -136,6 +190,10 @@ final class BoothBridge: NSObject {
     default:
       reply(FlutterMethodNotImplemented)
     }
+  }
+
+  private func photosError(_ error: BoothPhotos.PhotosError) -> FlutterError {
+    FlutterError(code: error.code, message: error.localizedDescription, details: nil)
   }
 
   private func musicMix(_ map: [String: Any]?) -> BoothRenderer.MusicMix? {
