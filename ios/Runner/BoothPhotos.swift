@@ -24,7 +24,7 @@ enum BoothPhotos {
         if let existing = fetchAlbum(named: album) {
           PHAssetCollectionChangeRequest(for: existing)?.addAssets([placeholder] as NSArray)
         } else {
-          PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: album)?
+          PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: album)
             .addAssets([placeholder] as NSArray)
         }
         saved = true

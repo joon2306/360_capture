@@ -44,7 +44,7 @@ final class BoothBridge: NSObject {
       BoothCamera.shared.configure(lens: lens, zoom: CGFloat(zoom), fps: fps) { outcome in
         switch outcome {
         case .success(let info): reply(info)
-        case .failure(let error): reply(cameraError(error))
+        case .failure(let error): reply(self.cameraError(error))
         }
       }
 
@@ -55,7 +55,7 @@ final class BoothBridge: NSObject {
       }
       BoothCamera.shared.setZoom(CGFloat(zoom)) { error in
         if let error {
-          reply(cameraError(error))
+          reply(self.cameraError(error))
         } else {
           reply(nil)
         }
