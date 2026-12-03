@@ -142,4 +142,15 @@ void main() {
     expect(plan.frameCount, 645);
     expect(plan.seconds, closeTo(21.5, 1e-9));
   });
+
+  test('Save is enabled by the typed name on a fresh install (CAP-1)', () {
+    final fresh = CaptureSettings.templateDefaults();
+    expect(fresh.eventName, isEmpty);
+    expect(fresh.canSaveWithName("Noel's 70th"), isTrue);
+    expect(fresh.canSaveWithName('   '), isFalse);
+    expect(fresh.canSaveWithName('x' * 101), isFalse);
+
+    final saved = CaptureSettings.templateDefaults(eventName: 'Old name');
+    expect(saved.canSaveWithName(''), isFalse);
+  });
 }

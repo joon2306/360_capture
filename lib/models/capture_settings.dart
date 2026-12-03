@@ -181,6 +181,11 @@ class CaptureSettings {
 
   bool get isValid => problems.isEmpty;
 
+  /// Whether Save can be pressed while [typedName] is in the event name field.
+  /// The draft's own name is only updated on Save, so check the typed one.
+  bool canSaveWithName(String typedName) =>
+      copyWith(eventName: typedName.trim()).isValid;
+
   CaptureSettings copyWith({
     String? eventName,
     List<Segment>? segments,

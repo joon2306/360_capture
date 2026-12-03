@@ -238,7 +238,7 @@ class _CaptureSettingsScreenState extends State<CaptureSettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final plan = _plan;
-    final canSave = _name.text.trim().isNotEmpty && _draft.isValid;
+    final canSave = _draft.canSaveWithName(_name.text);
     final warningGap = _musicWarningGap;
     return Scaffold(
       backgroundColor: paper,
