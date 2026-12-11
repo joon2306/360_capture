@@ -68,9 +68,12 @@ Duration uploadRetryDelay(int attempt) {
 
 /// Talks to the Fotoshare server with the same calls as the Saver (spec 9.4).
 class FotoshareApi {
-  FotoshareApi(this._client);
+  FotoshareApi(this._client, {String version = 'unknown'})
+    : _appHeaders = {'X-Fotoshare-App': '$_appId/$version'};
 
+  static const _appId = '360boothapp';
   final http.Client _client;
+  final Map<String, String> _appHeaders;
 
   static const _chunkSize = 4 * 1024 * 1024;
 
@@ -84,8 +87,9 @@ class FotoshareApi {
     final response = await _client
         .post(
           uri,
-          headers: const {'Content-Type': 'application/json'},
+          headers: {..._appHeaders, 'Content-Type': 'application/json'},
           body: jsonEncode({
+            'app': _appId,
             'deviceName': deviceName,
             'pairingToken': qr['pairingToken'],
           }),
@@ -108,7 +112,7 @@ class FotoshareApi {
 
   Future<ServerHealth> health(String address) async {
     final response = await _client
-        .get(Uri.parse(address).resolve('/api/health'))
+        .get(Uri.parse(address).resolve('/api/health'), headers: _appHeaders)
         .timeout(const Duration(seconds: 5));
     if (response.statusCode != 200) {
       throw StateError('Health check failed: HTTP ${response.statusCode}');
@@ -127,6 +131,7 @@ class FotoshareApi {
         .post(
           Uri.parse(pairing.address).resolve('/api/devices/heartbeat'),
           headers: {
+            ..._appHeaders,
             'Authorization': 'Bearer ${pairing.deviceToken}',
             'Content-Type': 'application/json',
           },
@@ -168,6 +173,7 @@ class FotoshareApi {
     final bytes = await file.length();
     final digest = await sha256.bind(file.openRead()).first;
     final headers = {
+      ..._appHeaders,
       'Authorization': 'Bearer ${pairing.deviceToken}',
       'Content-Type': 'application/json',
     };

@@ -65,7 +65,7 @@ class MusicMix {
 
 /// Thin wrapper over the iOS native core (spec 10.1). Every call throws
 /// [PlatformException] or [MissingPluginException] when the platform side is
-/// missing, which on Android is always.
+/// missing.
 class BoothNative {
   BoothNative._();
 
@@ -81,6 +81,16 @@ class BoothNative {
 
   /// Viewtype name for the native camera preview platform view.
   static const previewViewType = 'booth/camera-preview';
+
+  Future<String> appVersion() async {
+    try {
+      return await _channel.invokeMethod<String>('appVersion') ?? 'unknown';
+    } on MissingPluginException {
+      return 'unknown';
+    } on PlatformException {
+      return 'unknown';
+    }
+  }
 
   Future<CameraInfo> configureCamera({
     required CameraLens lens,

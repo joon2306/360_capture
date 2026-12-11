@@ -37,6 +37,8 @@ final class BoothBridge: NSObject {
     let args = call.arguments as? [String: Any] ?? [:]
 
     switch call.method {
+    case "appVersion":
+      reply(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
     case "configureCamera":
       guard let lens = args["lens"] as? String,
             let zoom = (args["zoom"] as? NSNumber)?.doubleValue,

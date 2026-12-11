@@ -38,8 +38,9 @@ class AppServices {
   static Future<AppServices> open() async {
     final store = await AppStore.open();
     await store.ensureDirs();
-    final api = FotoshareApi(http.Client());
-    final uploads = UploadEngine(store: store, api: api);
+    final version = await BoothNative.instance.appVersion();
+    final api = FotoshareApi(http.Client(), version: version);
+    final uploads = UploadEngine(store: store, api: api, appVersion: version);
     final session = LaunchController(
       store: store,
       uploads: uploads,
