@@ -33,7 +33,7 @@ final class BoothCamera: NSObject, AVCaptureFileOutputRecordingDelegate {
     var errorDescription: String? {
       switch self {
       case .noCamera: return "No back camera is available on this device."
-      case .noFormat(let fps): return "This lens has no 1080p format at \(fps) fps."
+      case .noFormat(let fps): return "This lens has no supported 16:9 video format at \(fps) fps."
       case .cannotAdd: return "The camera session could not be set up."
       case .notRunning: return "The camera is not running."
       case .noTorch: return "The torch is not available on this lens."
@@ -41,50 +41,173 @@ final class BoothCamera: NSObject, AVCaptureFileOutputRecordingDelegate {
     }
   }
 
+  // MARK: - Pure v3 selection helpers (tested in RunnerTests)
+
+  struct FormatCandidate {
+    let id: String
+    let width: Int
+    let height: Int
+    let supportedModes: Set<AVCaptureVideoStabilizationMode>
+    let isSDR: Bool
+  }
+
+  static var preferredStabilizationModes: [AVCaptureVideoStabilizationMode] {
+    if #available(iOS 18.0, *) {
+      return [.cinematicExtendedEnhanced, .cinematicExtended, .cinematic, .standard]
+    }
+    return [.cinematicExtended, .cinematic, .standard]
+  }
+
+  static func bestStabilizationMode(
+    supportedModes: Set<AVCaptureVideoStabilizationMode>
+  ) -> AVCaptureVideoStabilizationMode {
+    for mode in preferredStabilizationModes where supportedModes.contains(mode) {
+      return mode
+    }
+    return .off
+  }
+
+  static func stabilizationRank(for mode: AVCaptureVideoStabilizationMode) -> Int {
+    if let index = preferredStabilizationModes.firstIndex(of: mode) {
+      return preferredStabilizationModes.count - index
+    }
+    return 0
+  }
+
+  static func selectBestFormat(from candidates: [FormatCandidate]) -> FormatCandidate? {
+    candidates.max { lhs, rhs in
+      let lhsRank = stabilizationRank(for: bestStabilizationMode(supportedModes: lhs.supportedModes))
+      let rhsRank = stabilizationRank(for: bestStabilizationMode(supportedModes: rhs.supportedModes))
+      if lhsRank != rhsRank { return lhsRank < rhsRank }
+
+      let lhsIs1080p = lhs.width == 1920 && lhs.height == 1080
+      let rhsIs1080p = rhs.width == 1920 && rhs.height == 1080
+      if lhsIs1080p != rhsIs1080p { return !lhsIs1080p && rhsIs1080p }
+
+      let lhsPixels = lhs.width * lhs.height
+      let rhsPixels = rhs.width * rhs.height
+      if lhsPixels != rhsPixels { return lhsPixels > rhsPixels }
+
+      if lhs.isSDR != rhs.isSDR { return !lhs.isSDR && rhs.isSDR }
+      return false
+    }
+  }
+
+  static func clampedMaxZoom(
+    deviceMinZoom: Double = 1.0,
+    deviceMaxZoom: Double,
+    switchOverZoomFactor: Double?,
+    hardCap: Double = 10.0
+  ) -> Double {
+    var ceiling = min(deviceMaxZoom, hardCap)
+    if let switchOver = switchOverZoomFactor {
+      ceiling = min(ceiling, switchOver - 0.05)
+    }
+    return max(deviceMinZoom, ceiling)
+  }
+
+  static func shouldKeepDistortionCorrection(
+    beforeMode: AVCaptureVideoStabilizationMode,
+    afterMode: AVCaptureVideoStabilizationMode
+  ) -> Bool {
+    stabilizationRank(for: afterMode) >= stabilizationRank(for: beforeMode)
+  }
+
+  static func stabilizationModeName(_ mode: AVCaptureVideoStabilizationMode) -> String {
+    if #available(iOS 18.0, *), mode == .cinematicExtendedEnhanced {
+      return "cinematicExtendedEnhanced"
+    }
+    switch mode {
+    case .cinematicExtended: return "cinematicExtended"
+    case .cinematic: return "cinematic"
+    case .standard: return "standard"
+    default: return "off"
+    }
+  }
+
   // MARK: - Configuration
 
-  /// Chooses the lens, sets the 1080p format for [fps], applies [zoom] and
-  /// starts the session. Replies with the zoom range and whether a wide lens
-  /// exists.
+  /// Chooses the Ultra Wide lens (preferring `.builtInDualWideCamera` for torch
+  /// support, falling back to `.builtInUltraWideCamera`), selects the best
+  /// stabilized format for [fps], applies stabilization before `startRunning()`,
+  /// and clamps zoom below any dual-wide switchover point (v3 UW-2, UW-3,
+  /// STAB-1 to STAB-5, OPT-3, OPT-4).
   func configure(lens: String, zoom: CGFloat, fps: Int,
                  completion: @escaping (Result<[String: Any], Error>) -> Void) {
     queue.async {
       do {
+        let dualWide = AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back)
         let ultraWide = AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
         let standard = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
-        // The torch sits on the main camera only, so an ultra-wide lens without
-        // one switches to the dual-wide virtual device, which has a torch and
-        // covers the ultra-wide view at its minimum zoom (v2 section 2).
-        let dualWide = AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back)
+
+        // UW-2: Prefer dual-wide (has torch) when it supports a stabilized format,
+        // falling back to dedicated ultra-wide if dual-wide lacks stabilization.
+        let wideDevices = [dualWide, ultraWide].compactMap { $0 }
         let device: AVCaptureDevice
-        if lens == "wide" {
-          let wideDevices = [ultraWide, dualWide].compactMap { $0 }
-          let supported = wideDevices.filter { Self.format(for: $0, fps: fps) != nil }
-          if let wide = supported.first(where: { $0.hasTorch }) ?? supported.first {
-            device = wide
-          } else if !wideDevices.isEmpty {
-            throw CameraError.noFormat(fps)
-          } else if let standard {
-            device = standard
-          } else {
-            throw CameraError.noCamera
-          }
-        } else {
-          guard let standard else { throw CameraError.noCamera }
+        if let stabilized = wideDevices.first(where: { Self.hasStabilizedFormat(for: $0, fps: fps) }) {
+          device = stabilized
+        } else if let unstabilized = wideDevices.first(where: { Self.format(for: $0, fps: fps) != nil }) {
+          device = unstabilized
+        } else if !wideDevices.isEmpty {
+          throw CameraError.noFormat(fps)
+        } else if let standard {
           device = standard
+        } else {
+          throw CameraError.noCamera
         }
-        try self.attach(device)
-        try self.applyFormat(device, fps: fps)
-        try self.applyZoom(zoom)
+
+        let switchOver = device.deviceType == .builtInDualWideCamera
+          ? device.virtualDeviceSwitchOverVideoZoomFactors.first?.doubleValue
+          : nil
+        let minZoom = Double(device.minAvailableVideoZoomFactor)
+        let maxZoom = Self.clampedMaxZoom(
+          deviceMinZoom: minZoom,
+          deviceMaxZoom: Double(device.maxAvailableVideoZoomFactor),
+          switchOverZoomFactor: switchOver
+        )
+
+        // STAB-3: Apply input, output, format, zoom, orientation, and preferred
+        // stabilization atomically before startRunning() completes.
+        let chosenFormat: AVCaptureDevice.Format = try {
+          self.session.beginConfiguration()
+          defer { self.session.commitConfiguration() }
+          try self.attach(device)
+          let format = try self.applyFormat(device, fps: fps)
+          try self.applyZoom(zoom, maxZoom: CGFloat(maxZoom))
+          self.orientMovieConnection()
+          if let connection = self.movieOutput.connection(with: .video),
+             connection.isVideoStabilizationSupported {
+            let supported = Set(Self.preferredStabilizationModes.filter {
+              format.isVideoStabilizationModeSupported($0)
+            })
+            connection.preferredVideoStabilizationMode = Self.bestStabilizationMode(supportedModes: supported)
+          }
+          return format
+        }()
+
         if !self.session.isRunning {
           self.session.startRunning()
         }
-        self.orientMovieConnection()
-        let maxZoom = min(device.maxAvailableVideoZoomFactor, 10)
+
+        // OPT-3, OPT-4: Enable geometric distortion correction only if it does
+        // not downgrade activeVideoStabilizationMode.
+        let distortionEnabled = self.applyDistortionCorrectionIfCompatible(device)
+        let activeMode = self.movieOutput.connection(with: .video)?.activeVideoStabilizationMode ?? .off
+        let dims = CMVideoFormatDescriptionGetDimensions(chosenFormat.formatDescription)
+        let frameDuration = CMTimeGetSeconds(device.activeVideoMinFrameDuration)
+        let actualFps = frameDuration.isFinite && frameDuration > 0
+          ? Int(round(1.0 / frameDuration))
+          : fps
+
         completion(.success([
-          "minZoom": Double(device.minAvailableVideoZoomFactor),
-          "maxZoom": Double(maxZoom),
+          "minZoom": minZoom,
+          "maxZoom": maxZoom,
           "wideAvailable": ultraWide != nil || dualWide != nil,
+          "stabilizationMode": Self.stabilizationModeName(activeMode),
+          "captureWidth": Int(dims.width),
+          "captureHeight": Int(dims.height),
+          "actualFps": actualFps,
+          "distortionCorrectionEnabled": distortionEnabled,
         ]))
       } catch {
         completion(.failure(error))
@@ -93,8 +216,6 @@ final class BoothCamera: NSObject, AVCaptureFileOutputRecordingDelegate {
   }
 
   private func attach(_ device: AVCaptureDevice) throws {
-    session.beginConfiguration()
-    defer { session.commitConfiguration() }
     // Required before a custom activeFormat can be set.
     session.sessionPreset = .inputPriority
 
@@ -114,20 +235,49 @@ final class BoothCamera: NSObject, AVCaptureFileOutputRecordingDelegate {
     }
   }
 
-  /// Uses the same format check to choose and configure a device (section 10.2).
+  private static func hasStabilizedFormat(for device: AVCaptureDevice, fps: Int) -> Bool {
+    guard let format = Self.format(for: device, fps: fps) else { return false }
+    let supported = Set(preferredStabilizationModes.filter {
+      format.isVideoStabilizationModeSupported($0)
+    })
+    return bestStabilizationMode(supportedModes: supported) != .off
+  }
+
+  /// Uses stabilization-first format ranking (v3 STAB-2).
   private static func format(for device: AVCaptureDevice, fps: Int) -> AVCaptureDevice.Format? {
     let duration = CMTime(value: 1, timescale: CMTimeScale(fps))
-    return device.formats.first { format in
+    let matching = device.formats.enumerated().compactMap { index, format -> (Int, AVCaptureDevice.Format, FormatCandidate)? in
       let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-      guard dims.width == 1920, dims.height == 1080 else { return false }
-      return format.videoSupportedFrameRateRanges.contains { range in
+      let width = Int(dims.width)
+      let height = Int(dims.height)
+      // Require 16:9 landscape sensor format (1080p or higher).
+      guard width >= 1920, height >= 1080, width * 9 == height * 16 else { return nil }
+      let supportsFps = format.videoSupportedFrameRateRanges.contains { range in
         CMTimeCompare(range.minFrameDuration, duration) <= 0 &&
           CMTimeCompare(duration, range.maxFrameDuration) <= 0
       }
+      guard supportsFps else { return nil }
+      let supportedModes = Set(preferredStabilizationModes.filter {
+        format.isVideoStabilizationModeSupported($0)
+      })
+      let subType = CMFormatDescriptionGetMediaSubType(format.formatDescription)
+      let isSDR = subType == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+        subType == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+      let candidate = FormatCandidate(
+        id: String(index),
+        width: width,
+        height: height,
+        supportedModes: supportedModes,
+        isSDR: isSDR
+      )
+      return (index, format, candidate)
     }
+    guard let winner = selectBestFormat(from: matching.map { $0.2 }) else { return nil }
+    return matching.first(where: { $0.2.id == winner.id })?.1
   }
 
-  private func applyFormat(_ device: AVCaptureDevice, fps: Int) throws {
+  @discardableResult
+  private func applyFormat(_ device: AVCaptureDevice, fps: Int) throws -> AVCaptureDevice.Format {
     guard let format = Self.format(for: device, fps: fps) else {
       throw CameraError.noFormat(fps)
     }
@@ -137,13 +287,46 @@ final class BoothCamera: NSObject, AVCaptureFileOutputRecordingDelegate {
     let duration = CMTime(value: 1, timescale: CMTimeScale(fps))
     device.activeVideoMinFrameDuration = duration
     device.activeVideoMaxFrameDuration = duration
+    return format
   }
 
-  private func applyZoom(_ zoom: CGFloat) throws {
+  private func applyDistortionCorrectionIfCompatible(_ device: AVCaptureDevice) -> Bool {
+    guard device.isGeometricDistortionCorrectionSupported else { return false }
+    let before = movieOutput.connection(with: .video)?.activeVideoStabilizationMode ?? .off
+    do {
+      try device.lockForConfiguration()
+      device.isGeometricDistortionCorrectionEnabled = true
+      device.unlockForConfiguration()
+    } catch {
+      return false
+    }
+    let after = movieOutput.connection(with: .video)?.activeVideoStabilizationMode ?? .off
+    if Self.shouldKeepDistortionCorrection(beforeMode: before, afterMode: after) {
+      return true
+    }
+    do {
+      try device.lockForConfiguration()
+      device.isGeometricDistortionCorrectionEnabled = false
+      device.unlockForConfiguration()
+    } catch {
+      // Best effort to restore.
+    }
+    return false
+  }
+
+  private func applyZoom(_ zoom: CGFloat, maxZoom: CGFloat? = nil) throws {
     guard let device = currentDevice else { throw CameraError.notRunning }
     try device.lockForConfiguration()
     defer { device.unlockForConfiguration() }
-    let upper = min(device.maxAvailableVideoZoomFactor, device.activeFormat.videoMaxZoomFactor)
+    let switchOver = device.deviceType == .builtInDualWideCamera
+      ? device.virtualDeviceSwitchOverVideoZoomFactors.first?.doubleValue
+      : nil
+    let clampedCeiling = maxZoom ?? CGFloat(Self.clampedMaxZoom(
+      deviceMinZoom: Double(device.minAvailableVideoZoomFactor),
+      deviceMaxZoom: Double(device.maxAvailableVideoZoomFactor),
+      switchOverZoomFactor: switchOver
+    ))
+    let upper = min(clampedCeiling, device.activeFormat.videoMaxZoomFactor)
     device.videoZoomFactor = min(max(zoom, device.minAvailableVideoZoomFactor), upper)
   }
 
@@ -206,12 +389,15 @@ final class BoothCamera: NSObject, AVCaptureFileOutputRecordingDelegate {
     }
   }
 
-  /// Locks exposure and white balance once the torch has settled, so the first
-  /// frames are not over-bright while the camera adjusts (FL-7).
-  private func lockExposure() {
+  /// Locks focus, exposure, and white balance once the settle window passes,
+  /// even when the torch is off or unavailable (FL-7, v3 OPT-1).
+  private func lockFocusAndExposure() {
     guard let device = currentDevice else { return }
     do {
       try device.lockForConfiguration()
+      if device.isFocusModeSupported(.locked) {
+        device.focusMode = .locked
+      }
       if device.isExposureModeSupported(.locked) {
         device.exposureMode = .locked
       }
@@ -220,14 +406,19 @@ final class BoothCamera: NSObject, AVCaptureFileOutputRecordingDelegate {
       }
       device.unlockForConfiguration()
     } catch {
-      // Without a lock the recording still works, just with auto exposure.
+      // Without a lock the recording still works, just with auto modes.
     }
   }
 
-  private func unlockExposure() {
+  /// Restores continuous autofocus, auto exposure, and auto white balance when
+  /// recording stops (v3 OPT-2).
+  private func unlockFocusAndExposure() {
     guard let device = currentDevice else { return }
     do {
       try device.lockForConfiguration()
+      if device.isFocusModeSupported(.continuousAutoFocus) {
+        device.focusMode = .continuousAutoFocus
+      }
       if device.isExposureModeSupported(.continuousAutoExposure) {
         device.exposureMode = .continuousAutoExposure
       }
@@ -300,12 +491,14 @@ final class BoothCamera: NSObject, AVCaptureFileOutputRecordingDelegate {
         do {
           try self.setTorch(level: flashLevel)
           flashOn = true
-          Thread.sleep(forTimeInterval: 0.2)
-          self.lockExposure()
         } catch {
           flashOn = false
         }
       }
+      if flashOn {
+        Thread.sleep(forTimeInterval: 0.2)
+      }
+      self.lockFocusAndExposure()
       self.pendingBlinkLevel = flashOn ? flashLevel : nil
 
       let url = directory.appendingPathComponent("raw-\(UUID().uuidString).mov")
@@ -338,7 +531,7 @@ final class BoothCamera: NSObject, AVCaptureFileOutputRecordingDelegate {
 
   private func stopRecordingLight() {
     torchOff()
-    unlockExposure()
+    unlockFocusAndExposure()
     pendingFlashChanged?(nil)
     pendingFlashChanged = nil
   }

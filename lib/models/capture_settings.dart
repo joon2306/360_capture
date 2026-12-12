@@ -5,8 +5,8 @@
 /// render_plan.dart.
 library;
 
-/// Speeds the operator can pick, as multiples of real time (spec 5.3).
-const List<double> speedChoices = [0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0];
+/// Speeds the operator can pick, as multiples of real time (v3 STAB-4).
+const List<double> speedChoices = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0];
 
 const int minSegments = 1;
 const int maxSegments = 6;
@@ -17,7 +17,7 @@ const int maxEventNameLength = 100;
 const double defaultMotionThreshold = 0.6;
 const double minMotionThreshold = 0.2;
 const double maxMotionThreshold = 2.0;
-const double defaultMotionConfirmSeconds = 0.3;
+const double defaultMotionConfirmSeconds = 0.5;
 
 /// Flash brightness, 10–100% (FL-4). The lowest setting still gives the done
 /// blinks.
@@ -26,7 +26,7 @@ const double defaultFlashBrightness = 1.0;
 const double minMotionConfirmSeconds = 0.1;
 const double maxMotionConfirmSeconds = 1.0;
 
-/// Human label for a speed, for example "Slow-mo 0.25×" or "Rapid 2×".
+/// Human label for a speed, for example "Slow-mo 0.5×" or "Rapid 2×".
 String speedLabel(double speed) {
   final n = formatMultiple(speed);
   if (speed < 1) return 'Slow-mo $n×';
@@ -107,7 +107,7 @@ class CaptureSettings {
         eventName: eventName,
         segments: const [
           Segment(seconds: 3.0, speed: 1.0, rewindSpeed: 0.5),
-          Segment(seconds: 2.0, speed: 0.25, rewindSpeed: 2.0),
+          Segment(seconds: 2.0, speed: 0.5, rewindSpeed: 2.0),
           Segment(seconds: 3.5, speed: 2.0, rewindSpeed: 2.0),
         ],
         reverse: true,
@@ -274,7 +274,9 @@ class CaptureSettings {
           ? defaults.segments
           : [
               for (final s in rawSegments)
-                Segment.fromJson((s as Map).cast<String, Object?>()),
+                _migrateSegment(
+                  Segment.fromJson((s as Map).cast<String, Object?>()),
+                ),
             ],
       reverse: (json['reverse'] as bool?) ?? true,
       overlayPath: json['overlayPath'] as String?,
@@ -314,13 +316,22 @@ class CameraSettings {
 
   Map<String, Object?> toJson() => {'lens': lens.name, 'zoom': zoom};
 
-  factory CameraSettings.fromJson(Map<String, Object?> json) => CameraSettings(
-        lens: CameraLens.values.firstWhere(
-          (l) => l.name == json['lens'],
-          orElse: () => CameraLens.wide,
-        ),
-        zoom: (json['zoom'] as num?)?.toDouble() ?? 1.0,
-      );
+  factory CameraSettings.fromJson(Map<String, Object?> json) {
+    final storedLens = json['lens'];
+    final migratedFromStandard = storedLens == CameraLens.standard.name;
+    return CameraSettings(
+      lens: CameraLens.wide,
+      zoom: migratedFromStandard
+          ? 1.0
+          : ((json['zoom'] as num?)?.toDouble() ?? 1.0),
+    );
+  }
 
-  String get lensLabel => lens == CameraLens.wide ? 'Wide' : 'Standard';
+  String get lensLabel => 'Ultra Wide';
 }
+
+Segment _migrateSegment(Segment s) => Segment(
+      seconds: s.seconds,
+      speed: s.speed < 0.5 ? 0.5 : s.speed,
+      rewindSpeed: s.rewindSpeed < 0.5 ? 0.5 : s.rewindSpeed,
+    );

@@ -123,7 +123,7 @@ void main() {
     await _waitUntil(() => session.phase == LaunchPhase.armed);
 
     await spin(0.5);
-    await spin(0.9);
+    await spin(1.0);
     await _waitUntil(() => session.phase == LaunchPhase.review);
 
     expect(callsTo('record').single.arguments['flashLevel'], 0.4);
@@ -249,7 +249,7 @@ void main() {
     await session.start('Noel');
     await _waitUntil(() => session.phase == LaunchPhase.armed);
     await spin(0.5);
-    await spin(0.9);
+    await spin(1.0);
     await _waitUntil(() => session.phase == LaunchPhase.review);
 
     await session.finishReview();
@@ -261,7 +261,7 @@ void main() {
     await session.start('Noel');
     await _waitUntil(() => session.phase == LaunchPhase.armed);
     await spin(0.5);
-    await spin(0.9);
+    await spin(1.0);
     await _waitUntil(() => session.phase == LaunchPhase.review);
 
     await spin(2.0);
@@ -283,7 +283,7 @@ void main() {
       expect(callsTo('stopCamera'), isNotEmpty);
 
       await spin(0.5);
-      await spin(0.9);
+      await spin(1.0);
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(callsTo('record'), isEmpty);
     },
@@ -293,7 +293,7 @@ void main() {
     await session.start('Noel');
     await _waitUntil(() => session.phase == LaunchPhase.armed);
     await spin(0.5);
-    await spin(0.9);
+    await spin(1.0);
     await _waitUntil(() => session.phase == LaunchPhase.review);
     await session.finishReview();
     await _waitUntil(() => session.phase == LaunchPhase.armed);
@@ -353,7 +353,7 @@ void main() {
       await session.start('Noel');
       await _waitUntil(() => session.phase == LaunchPhase.armed);
       await spin(0.5);
-      await spin(0.9);
+      await spin(1.0);
       await _waitUntil(() => session.phase == LaunchPhase.review);
 
       expect(session.flashUnavailable, isTrue);
@@ -377,7 +377,7 @@ void main() {
     await session.start('Noel');
     await _waitUntil(() => session.phase == LaunchPhase.armed);
     await spin(0.5);
-    await spin(0.9);
+    await spin(1.0);
     await _waitUntil(() => session.phase == LaunchPhase.review);
     final take = session.reviewItem!;
     expect(session.captured, 1);

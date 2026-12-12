@@ -3,10 +3,13 @@ import 'capture_settings.dart';
 /// Frame rate of the final video (spec 8, step 2).
 const int outputFps = 30;
 
-/// Capture frame rate for the slowest speed used (spec CAP-9, 10.2).
+/// Extra pre-roll captured at the start of every recording and trimmed by
+/// [buildRenderPlan] to eliminate startup arm bounce (v3 FRAM-4).
+const double preRollTrimSeconds = 0.3;
+
+/// Capture frame rate for the slowest speed used (v3 STAB-4: capped at 60 fps).
 int captureFpsFor(double slowestSpeed) {
-  if (slowestSpeed <= 0.25) return 120;
-  if (slowestSpeed <= 0.5) return 60;
+  if (slowestSpeed < 1.0) return 60;
   return 30;
 }
 
@@ -37,9 +40,13 @@ RenderPlan buildRenderPlan(CaptureSettings settings) {
   final captureFps = captureFpsFor(settings.slowestSpeed);
   final frames = <int>[];
 
-  final lastSourceFrame = (settings.recordingSeconds * captureFps).round() - 1;
+  final preRollFrames = (preRollTrimSeconds * captureFps).round();
+  final lastSourceFrame =
+      ((settings.recordingSeconds + preRollTrimSeconds) * captureFps).round() -
+          1;
   int indexAt(double recordingSeconds) =>
-      (recordingSeconds * captureFps).round().clamp(0, lastSourceFrame);
+      (preRollFrames + (recordingSeconds * captureFps).round())
+          .clamp(preRollFrames, lastSourceFrame);
 
   // Output time, in seconds, at which the next segment starts. Frame counts
   // come from rounding the cumulative output time, so the total stays exact
@@ -71,11 +78,11 @@ RenderPlan buildRenderPlan(CaptureSettings settings) {
       final steps = finalSegment && count > 1 ? count - 1 : count;
       // The next segment owns the boundary frame. Keep rounding a sample
       // onto that frame from displaying it twice at the speed change.
-      final firstAllowed = finalSegment ? 0 : indexAt(sourceStart) + 1;
+      final firstAllowed = finalSegment ? preRollFrames : indexAt(sourceStart) + 1;
       final lastAllowed = indexAt(sourceEnd);
       for (var k = 0; k < count; k++) {
         if (finalSegment && k == count - 1) {
-          frames.add(0);
+          frames.add(preRollFrames);
         } else {
           final sample = sourceEnd - segment.seconds * k / steps;
           frames.add(indexAt(sample).clamp(firstAllowed, lastAllowed));

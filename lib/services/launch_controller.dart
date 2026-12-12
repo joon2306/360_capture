@@ -231,7 +231,7 @@ class LaunchController extends ChangeNotifier {
   ) async {
     try {
       await native.configureCamera(
-        lens: camera.lens,
+        lens: CameraLens.wide,
         zoom: camera.zoom,
         captureFps: captureFpsFor(settings.slowestSpeed),
       );
@@ -297,7 +297,7 @@ class LaunchController extends ChangeNotifier {
     final RecordedClip clip;
     try {
       clip = await native.record(
-        seconds: settings.recordingSeconds,
+        seconds: settings.recordingSeconds + preRollTrimSeconds,
         flashLevel: settings.flashBrightness,
         onFlashChanged: (lit) {
           if (_disposed || _phase != LaunchPhase.recording) return;

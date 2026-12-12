@@ -5,18 +5,18 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('CaptureSettings lengths (spec 5.2 to 5.4, section 6)', () {
-    test('template defaults give 8.5 s recording and 21.5 s final video', () {
+    test('template defaults give 8.5 s recording and 17.5 s final video', () {
       final s = CaptureSettings.templateDefaults(eventName: 'Noel');
       expect(s.recordingSeconds, closeTo(8.5, 1e-9));
-      expect(s.finalSeconds, closeTo(21.5, 1e-9));
+      expect(s.finalSeconds, closeTo(17.5, 1e-9));
       expect(s.reverse, isTrue);
       expect(s.isValid, isTrue);
     });
 
-    test('turning reverse off gives 12.75 s', () {
+    test('turning reverse off gives 8.75 s', () {
       final s = CaptureSettings.templateDefaults(eventName: 'Noel')
           .copyWith(reverse: false);
-      expect(s.finalSeconds, closeTo(12.75, 1e-9));
+      expect(s.finalSeconds, closeTo(8.75, 1e-9));
     });
 
     test('a 3.5 s segment at 4× shows 0.9 s in the final video', () {
@@ -24,10 +24,10 @@ void main() {
       expect(seg.forwardSeconds.toStringAsFixed(1), '0.9');
     });
 
-    test('capture frame rate follows the slowest speed used (CAP-9)', () {
+    test('capture frame rate follows the slowest speed used (CAP-9, v3 STAB-4)', () {
       final defaults = CaptureSettings.templateDefaults(eventName: 'x');
-      expect(defaults.slowestSpeed, 0.25);
-      expect(captureFpsFor(0.25), 120);
+      expect(defaults.slowestSpeed, 0.5);
+      expect(captureFpsFor(0.25), 60);
       expect(captureFpsFor(0.5), 60);
       expect(captureFpsFor(1.0), 30);
       final normalOnly = CaptureSettings(
@@ -90,7 +90,7 @@ void main() {
     final restored = CaptureSettings.fromJson(original.toJson());
     expect(restored.eventName, "Noel's 70th");
     expect(restored.segments.length, 3);
-    expect(restored.segments[1].speed, 0.25);
+    expect(restored.segments[1].speed, 0.5);
     expect(restored.overlayPath, '/a/overlay.png');
     expect(restored.musicStartSeconds, 50);
     expect(restored.musicVolume, 0.5);
@@ -114,7 +114,7 @@ void main() {
     expect(reset.musicPath, '/m.mp3');
     expect(reset.musicStartSeconds, 30);
     expect(reset.musicVolume, 0.4);
-    expect(reset.finalSeconds, closeTo(21.5, 1e-9));
+    expect(reset.finalSeconds, closeTo(17.5, 1e-9));
   });
 
   test('speed labels match the spec wording', () {
@@ -136,11 +136,11 @@ void main() {
     });
   });
 
-  test('render plan default total matches the template (645 frames = 21.5 s)', () {
+  test('render plan default total matches the template (525 frames = 17.5 s)', () {
     final plan = buildRenderPlan(CaptureSettings.templateDefaults(eventName: 'x'));
-    expect(plan.captureFps, 120);
-    expect(plan.frameCount, 645);
-    expect(plan.seconds, closeTo(21.5, 1e-9));
+    expect(plan.captureFps, 60);
+    expect(plan.frameCount, 525);
+    expect(plan.seconds, closeTo(17.5, 1e-9));
   });
 
   test('Save is enabled by the typed name on a fresh install (CAP-1)', () {

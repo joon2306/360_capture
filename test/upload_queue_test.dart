@@ -276,7 +276,7 @@ void main() {
       await _waitUntil(() => launch.phase == LaunchPhase.armed);
 
       await spin(0.5);
-      await spin(0.9);
+      await spin(1.0);
       // The video is kept and review opens on it; the booth is not armed while
       // the review is open (v2 PV-3).
       await _waitUntil(() => launch.phase == LaunchPhase.review);

@@ -2,53 +2,83 @@ import 'package:flutter/material.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../models/capture_settings.dart';
+import '../models/render_plan.dart';
 import '../services/app_services.dart';
+import '../services/app_store.dart';
 import '../services/booth_native.dart';
 import '../ui/native_preview.dart';
 import '../ui/style.dart';
 
-/// Camera settings (spec section 4): frame the back camera before the event.
+/// Camera settings (spec section 4, v3 UW-1, FRAM-1, FRAM-2): frame the
+/// Ultra Wide back camera before the event.
 class CameraSettingsScreen extends StatefulWidget {
-  const CameraSettingsScreen({super.key});
+  const CameraSettingsScreen({
+    super.key,
+    this.store,
+    this.native,
+    this.nativeSupported,
+  });
+
+  final AppStore? store;
+  final BoothNative? native;
+  final bool? nativeSupported;
 
   @override
   State<CameraSettingsScreen> createState() => _CameraSettingsScreenState();
 }
 
 class _CameraSettingsScreenState extends State<CameraSettingsScreen> {
-  final _services = AppServices.instance;
+  late final AppStore _store = widget.store ?? AppServices.instance.store;
+  late final BoothNative _native = widget.native ?? AppServices.instance.native;
+  late final bool _nativeSupported =
+      widget.nativeSupported ?? BoothNative.supported;
+
   late CameraSettings _camera;
   CaptureSettings? _capture;
+  CameraInfo? _info;
   bool _showOverlay = false;
-  bool _wideAvailable = false;
+  bool _showSafeFrame = true;
   double _minZoom = 1;
   double _maxZoom = 1;
   double _zoom = 1;
   String? _error;
   bool _starting = true;
 
-  /// Preview frame rate; the recording rate is set when the event launches.
-  static const _previewFps = 30;
+  int get _targetFps => captureFpsFor(
+        (_capture ?? CaptureSettings.templateDefaults()).slowestSpeed,
+      );
 
   @override
   void initState() {
     super.initState();
-    _camera = _services.store.loadCameraSettings();
-    _capture = _services.store.loadCaptureSettings();
+    _camera = _store.loadCameraSettings();
+    _capture = _store.loadCaptureSettings();
     _zoom = _camera.zoom;
-    WakelockPlus.enable();
+    _setWakelock(true);
     _start();
   }
 
+  Future<void> _setWakelock(bool enabled) async {
+    try {
+      if (enabled) {
+        await WakelockPlus.enable();
+      } else {
+        await WakelockPlus.disable();
+      }
+    } on Object {
+      // Desktop / test environments may not register wakelock_plus.
+    }
+  }
+
   Future<void> _start() async {
-    if (!BoothNative.supported) {
+    if (!_nativeSupported) {
       setState(() {
         _starting = false;
       });
       return;
     }
     try {
-      await _configure(_camera.lens, _zoom);
+      await _configure(_zoom);
     } on Object catch (error) {
       if (mounted) setState(() => _error = 'The camera could not start: $error');
     } finally {
@@ -56,47 +86,29 @@ class _CameraSettingsScreenState extends State<CameraSettingsScreen> {
     }
   }
 
-  Future<void> _configure(CameraLens lens, double zoom) async {
-    final info = await _services.native.configureCamera(
-      lens: lens,
+  Future<void> _configure(double zoom) async {
+    final info = await _native.configureCamera(
+      lens: CameraLens.wide,
       zoom: zoom,
-      captureFps: _previewFps,
+      captureFps: _targetFps,
     );
     if (!mounted) return;
     setState(() {
-      _wideAvailable = info.wideAvailable;
+      _info = info;
       _minZoom = info.minZoom;
       _maxZoom = info.maxZoom < info.minZoom ? info.minZoom : info.maxZoom;
       _zoom = zoom.clamp(_minZoom, _maxZoom).toDouble();
-      // Without an ultra-wide lens the native side uses the standard lens, so
-      // show that rather than claim a wide view (CS-2).
-      final actual = lens == CameraLens.wide && !info.wideAvailable
-          ? CameraLens.standard
-          : lens;
-      _camera = _camera.copyWith(lens: actual, zoom: _zoom);
+      _camera = _camera.copyWith(lens: CameraLens.wide, zoom: _zoom);
     });
-  }
-
-  Future<void> _chooseLens(CameraLens lens) async {
-    if (lens == CameraLens.wide && !_wideAvailable) return;
-    if (lens == _camera.lens) return;
-    // Standard always starts at 1× so the view is the usual main-lens view.
-    final zoom = lens == CameraLens.standard ? 1.0 : _minZoom;
-    setState(() => _camera = _camera.copyWith(lens: lens));
-    try {
-      await _configure(lens, zoom);
-    } on Object catch (error) {
-      if (mounted) setState(() => _error = 'Could not switch lens: $error');
-    }
   }
 
   Future<void> _setZoom(double value) async {
     setState(() => _zoom = value);
-    if (!BoothNative.supported) return;
+    if (!_nativeSupported) return;
     try {
-      await _services.native.setZoom(value);
+      await _native.setZoom(value);
     } on Object {
-      // The slider keeps its value; the next lens change reapplies it.
+      // The slider keeps its value.
     }
   }
 
@@ -104,10 +116,10 @@ class _CameraSettingsScreenState extends State<CameraSettingsScreen> {
   /// can check the light on the guests while framing (FL-5).
   Future<void> _testFlash() async {
     final brightness =
-        _services.store.loadCaptureSettings()?.flashBrightness ?? defaultFlashBrightness;
+        _store.loadCaptureSettings()?.flashBrightness ?? defaultFlashBrightness;
     var lit = false;
     try {
-      lit = await _services.native.testFlash(level: brightness, seconds: 2);
+      lit = await _native.testFlash(level: brightness, seconds: 2);
     } on Object {
       lit = false;
     }
@@ -119,15 +131,15 @@ class _CameraSettingsScreenState extends State<CameraSettingsScreen> {
   }
 
   Future<void> _done() async {
-    await _services.store.saveCameraSettings(_camera.copyWith(zoom: _zoom));
+    await _store.saveCameraSettings(_camera.copyWith(zoom: _zoom));
     await _stopCamera();
     if (mounted) Navigator.of(context).pop();
   }
 
   Future<void> _stopCamera() async {
-    if (!BoothNative.supported) return;
+    if (!_nativeSupported) return;
     try {
-      await _services.native.stopCamera();
+      await _native.stopCamera();
     } on Object {
       // Nothing to stop.
     }
@@ -135,7 +147,7 @@ class _CameraSettingsScreenState extends State<CameraSettingsScreen> {
 
   @override
   void dispose() {
-    WakelockPlus.disable();
+    _setWakelock(false);
     _stopCamera();
     super.dispose();
   }
@@ -186,10 +198,34 @@ class _CameraSettingsScreenState extends State<CameraSettingsScreen> {
                           alignment: Alignment.center,
                           children: [
                             NativePreview(overlayPath: _showOverlay ? overlay : null),
+                            if (_showSafeFrame)
+                              Positioned.fill(
+                                child: IgnorePointer(
+                                  child: FractionallySizedBox(
+                                    key: const Key('stabilized-safe-frame-guide'),
+                                    widthFactor: 0.8,
+                                    heightFactor: 0.8,
+                                    child: DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        border: Border.all(
+                                          color: Colors.white.withValues(alpha: 0.45),
+                                          width: 1.5,
+                                        ),
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
                             Positioned(
                               left: 16,
                               top: 16,
-                              child: _Badge(_camera.lens == CameraLens.wide ? 'WIDE ANGLE' : 'STANDARD'),
+                              child: _StatusBadge(
+                                stabilizationMode: _info?.stabilizationMode ?? 'off',
+                                fps: (_info?.actualFps ?? 0) > 0
+                                    ? _info!.actualFps
+                                    : _targetFps,
+                              ),
                             ),
                             if (_error != null)
                               Positioned(
@@ -223,31 +259,17 @@ class _CameraSettingsScreenState extends State<CameraSettingsScreen> {
                       value: _showOverlay,
                       onChanged: (v) => setState(() => _showOverlay = v),
                     ),
-                  const Text('FIELD OF VIEW',
-                      style: TextStyle(color: dim, fontSize: 10, letterSpacing: 1.6, fontWeight: FontWeight.w700)),
-                  const SizedBox(height: 10),
-                  Row(children: [
-                    Expanded(
-                      child: _LensChoice(
-                        title: 'Wide angle',
-                        subtitle: _wideAvailable ? 'More in the frame' : 'Not on this camera',
-                        selected: _camera.lens == CameraLens.wide,
-                        enabled: _wideAvailable,
-                        onTap: () => _chooseLens(CameraLens.wide),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _LensChoice(
-                        title: 'Standard',
-                        subtitle: 'Main camera view',
-                        selected: _camera.lens == CameraLens.standard,
-                        enabled: true,
-                        onTap: () => _chooseLens(CameraLens.standard),
-                      ),
-                    ),
-                  ]),
-                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    activeThumbColor: lime,
+                    title: const Text('Stabilized safe-frame guide', style: TextStyle(color: Colors.white)),
+                    subtitle: const Text('Shows the ~10% stabilization crop',
+                        style: TextStyle(color: dim, fontSize: 12)),
+                    value: _showSafeFrame,
+                    onChanged: (v) => setState(() => _showSafeFrame = v),
+                  ),
+                  const SizedBox(height: 4),
                   if (_maxZoom > _minZoom)
                     Row(children: [
                       const Icon(Icons.remove, color: Colors.white70, size: 18),
@@ -272,7 +294,7 @@ class _CameraSettingsScreenState extends State<CameraSettingsScreen> {
                     height: 48,
                     width: double.infinity,
                     child: OutlinedButton.icon(
-                      onPressed: BoothNative.supported ? _testFlash : null,
+                      onPressed: _nativeSupported ? _testFlash : null,
                       icon: const Icon(Icons.flash_on, color: lime),
                       label: const Text('Test flash', style: TextStyle(color: Colors.white)),
                       style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.white24)),
@@ -298,71 +320,45 @@ class _CameraSettingsScreenState extends State<CameraSettingsScreen> {
   }
 }
 
-class _Badge extends StatelessWidget {
-  const _Badge(this.text);
-  final String text;
+class _StatusBadge extends StatelessWidget {
+  const _StatusBadge({required this.stabilizationMode, required this.fps});
+
+  final String stabilizationMode;
+  final int fps;
 
   @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-        decoration: BoxDecoration(color: Colors.black.withValues(alpha: .42), borderRadius: BorderRadius.circular(20)),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          const Icon(Icons.wifi_tethering, color: lime, size: 14),
+  Widget build(BuildContext context) {
+    final (label, dotColor) = switch (stabilizationMode) {
+      'cinematicExtendedEnhanced' || 'cinematicExtended' => (
+        'Enhanced Stabilization',
+        lime,
+      ),
+      'cinematic' || 'standard' => ('Standard Stabilization', Colors.amber),
+      _ => ('Stabilization Off', danger),
+    };
+    return Container(
+      key: const Key('camera-status-badge'),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: .55),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.circle, color: dotColor, size: 9),
           const SizedBox(width: 6),
-          Text(text,
-              style: const TextStyle(color: Colors.white, fontSize: 10, letterSpacing: 1.1, fontWeight: FontWeight.w700)),
-        ]),
-      );
-}
-
-class _LensChoice extends StatelessWidget {
-  const _LensChoice({
-    required this.title,
-    required this.subtitle,
-    required this.selected,
-    required this.enabled,
-    required this.onTap,
-  });
-
-  final String title;
-  final String subtitle;
-  final bool selected;
-  final bool enabled;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => InkWell(
-        onTap: enabled ? onTap : null,
-        borderRadius: BorderRadius.circular(15),
-        child: Container(
-          padding: const EdgeInsets.all(13),
-          decoration: BoxDecoration(
-            color: selected ? const Color(0xFF2B3B35) : panel,
-            borderRadius: BorderRadius.circular(15),
-            border: Border.all(color: selected ? lime : Colors.white12),
-          ),
-          child: Row(children: [
-            Icon(selected ? Icons.radio_button_checked : Icons.radio_button_off,
-                color: selected ? lime : Colors.white54, size: 19),
-            const SizedBox(width: 9),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title,
-                      style: TextStyle(
-                          color: enabled ? Colors.white : Colors.white38,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 13)),
-                  const SizedBox(height: 3),
-                  Text(subtitle,
-                      style: TextStyle(color: enabled ? Colors.white54 : Colors.white30, fontSize: 10),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis),
-                ],
-              ),
+          Text(
+            'Ultra Wide · $fps fps · $label',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 10,
+              letterSpacing: 0.6,
+              fontWeight: FontWeight.w700,
             ),
-          ]),
-        ),
-      );
+          ),
+        ],
+      ),
+    );
+  }
 }

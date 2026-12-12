@@ -11,6 +11,11 @@ class CameraInfo {
     required this.minZoom,
     required this.maxZoom,
     required this.wideAvailable,
+    this.stabilizationMode = 'off',
+    this.captureWidth = 0,
+    this.captureHeight = 0,
+    this.actualFps = 0,
+    this.distortionCorrectionEnabled = false,
   });
 
   final double minZoom;
@@ -18,6 +23,17 @@ class CameraInfo {
 
   /// True when the phone has an ultra-wide back lens (CS-2).
   final bool wideAvailable;
+
+  /// Confirmed native `activeVideoStabilizationMode` (v3 STAB-5).
+  final String stabilizationMode;
+
+  /// Confirmed native capture resolution and FPS (v3 STAB-5).
+  final int captureWidth;
+  final int captureHeight;
+  final int actualFps;
+
+  /// Whether hardware geometric distortion correction is active (v3 OPT-3).
+  final bool distortionCorrectionEnabled;
 }
 
 /// A finished recording, before rendering (spec 7, LE-6).
@@ -110,6 +126,12 @@ class BoothNative {
       minZoom: (map['minZoom'] as num?)?.toDouble() ?? 1,
       maxZoom: (map['maxZoom'] as num?)?.toDouble() ?? 1,
       wideAvailable: (map['wideAvailable'] as bool?) ?? false,
+      stabilizationMode: (map['stabilizationMode'] as String?) ?? 'off',
+      captureWidth: (map['captureWidth'] as num?)?.toInt() ?? 0,
+      captureHeight: (map['captureHeight'] as num?)?.toInt() ?? 0,
+      actualFps: (map['actualFps'] as num?)?.toInt() ?? 0,
+      distortionCorrectionEnabled:
+          (map['distortionCorrectionEnabled'] as bool?) ?? false,
     );
   }
 
